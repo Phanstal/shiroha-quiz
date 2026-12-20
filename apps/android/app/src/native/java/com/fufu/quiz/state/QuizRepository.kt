@@ -253,6 +253,7 @@ object QuizRepository {
     private const val KEY_AI_REVIEW_ENABLED = "ai_review_enabled"
     private const val KEY_AI_ANALYSIS_ENABLED = "ai_analysis_enabled"
     private const val KEY_AI_SINGLE_QUESTION_ANALYSIS_ENABLED = "ai_single_question_analysis_enabled"
+    private const val KEY_AI_SINGLE_QUESTION_ANALYSIS_DEFAULT_MIGRATED = "ai_single_question_analysis_default_migrated_v1"
     private const val KEY_AI_MISSING_ANSWER_REFERENCE_ENABLED = "ai_missing_answer_reference_enabled"
     private const val KEY_AI_ONLY_ANOMALY = "ai_only_anomaly"
     private const val KEY_AI_REQUIRE_CONFIRM = "ai_require_confirm"
@@ -647,7 +648,14 @@ object QuizRepository {
         aiRefactorEnabled = prefs.getBoolean(KEY_AI_REFACTOR_ENABLED, false)
         aiReviewEnabled = prefs.getBoolean(KEY_AI_REVIEW_ENABLED, false)
         aiAnalysisEnabled = prefs.getBoolean(KEY_AI_ANALYSIS_ENABLED, false)
-        aiSingleQuestionAnalysisEnabled = prefs.getBoolean(KEY_AI_SINGLE_QUESTION_ANALYSIS_ENABLED, true)
+        // v1.1.1 及更早版本把该开关默认值 false 持久化到了本地，升级后不能只靠“缺省 true”生效。
+        // 首次运行新版本时迁移为开启一次；此后用户主动关闭会照常保存，不再被覆盖。
+        val singleQuestionAnalysisDefaultMigrated = prefs.getBoolean(KEY_AI_SINGLE_QUESTION_ANALYSIS_DEFAULT_MIGRATED, false)
+        aiSingleQuestionAnalysisEnabled = if (singleQuestionAnalysisDefaultMigrated) {
+            prefs.getBoolean(KEY_AI_SINGLE_QUESTION_ANALYSIS_ENABLED, true)
+        } else {
+            true
+        }
         aiMissingAnswerReferenceEnabled = prefs.getBoolean(KEY_AI_MISSING_ANSWER_REFERENCE_ENABLED, false)
         aiOnlyAnomaly = prefs.getBoolean(KEY_AI_ONLY_ANOMALY, true)
         aiRequireConfirm = prefs.getBoolean(KEY_AI_REQUIRE_CONFIRM, true)
@@ -673,6 +681,12 @@ object QuizRepository {
         if (needsQuestionIdIntegrityMigration) {
             prefs.edit()
                 .putInt(KEY_QUESTION_ID_INTEGRITY_MIGRATION_VERSION, QUESTION_ID_INTEGRITY_MIGRATION_VERSION)
+                .apply()
+        }
+        if (!singleQuestionAnalysisDefaultMigrated) {
+            prefs.edit()
+                .putBoolean(KEY_AI_SINGLE_QUESTION_ANALYSIS_ENABLED, true)
+                .putBoolean(KEY_AI_SINGLE_QUESTION_ANALYSIS_DEFAULT_MIGRATED, true)
                 .apply()
         }
     }
@@ -2414,7 +2428,6 @@ object QuizRepository {
         aiRefactorEnabled = false
         aiReviewEnabled = false
         aiAnalysisEnabled = false
-        aiSingleQuestionAnalysisEnabled = false
         aiMissingAnswerReferenceEnabled = false
         persist()
         return true

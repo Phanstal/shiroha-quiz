@@ -1143,7 +1143,7 @@ private fun AiSettingsPanel(context: Context) {
     if (showClearAiConfigConfirm) {
         FufuDangerConfirmDialog(
             title = "确认清除 AI 配置？",
-            message = "这会清除 API 地址、API Key 和模型名称，并关闭所有 AI 功能。之后需重新配置才能继续使用。",
+            message = "这会清除 API 地址、API Key 和模型名称，并关闭导入页相关 AI 辅助功能。题目页的 AI 分析开关不会被重置；重新配置接口后即可继续使用。",
             confirmText = "确认清除",
             onDismiss = { showClearAiConfigConfirm = false },
             onConfirm = {

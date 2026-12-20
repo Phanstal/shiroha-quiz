@@ -1091,12 +1091,11 @@ fun PracticeScreen(
                     blankAnswers = parsedAnswer.blankAnswers,
                     analysis = analysisForStorage
                 ) -> {
-                    updateSingleQuestionAiSession { state ->
-                        state.copy(
-                            error = null,
-                            saveNotice = "已替换本题的解析和参考答案；当前已作答的判分保持不变，重新开始练习后按新答案判分。"
-                        )
-                    }
+                    // 替换成功后收起草稿与对话，避免旧草稿继续显示“尚未写入题库”而与已落库状态矛盾；
+                    // 如需继续修改，可再次点击“AI补解析”生成。
+                    singleQuestionAiSessions[currentSessionKey] = SingleQuestionAiSessionState(
+                        saveNotice = "已替换本题的解析和参考答案；当前已作答的判分保持不变，重新开始练习后按新答案判分。"
+                    )
                 }
                 else -> {
                     updateSingleQuestionAiSession { state ->
@@ -1622,6 +1621,20 @@ fun PracticeScreen(
                         onApply = saveSingleQuestionAiAnalysis,
                         onCancelEdit = cancelSingleQuestionAiDraft
                     )
+                } else {
+                    val aiUnavailableHint = when {
+                        question.type == QuestionType.CLOZE -> "完形填空包含多个空，暂不支持单题 AI 补解析。"
+                        !QuizRepository.aiSingleQuestionAnalysisEnabled -> "AI 题目页分析已关闭。可在“我的 → AI 设置 → 启用题目页 AI 分析”中重新开启。"
+                        else -> ""
+                    }
+                    if (aiUnavailableHint.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = aiUnavailableHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 

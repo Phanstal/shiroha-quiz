@@ -45,6 +45,7 @@ class PracticeContinuityTest {
 
         preferences.edit()
             .remove("ai_single_question_analysis_enabled")
+            .remove("ai_single_question_analysis_default_migrated_v1")
             .remove("wrong_book_remembered_chapter_key")
             .remove(sessionKey)
             .commit()
@@ -60,12 +61,28 @@ class PracticeContinuityTest {
     }
 
     @Test
-    fun `explicitly disabled single question ai setting is not overridden by new default`() {
-        preferences.edit().putBoolean("ai_single_question_analysis_enabled", false).commit()
+    fun `legacy stored false single question ai setting is migrated to enabled once`() {
+        preferences.edit()
+            .putBoolean("ai_single_question_analysis_enabled", false)
+            .remove("ai_single_question_analysis_default_migrated_v1")
+            .commit()
+        QuizRepository.resetForTesting()
+        QuizRepository.init(context)
+
+        assertTrue(QuizRepository.aiSingleQuestionAnalysisEnabled)
+        assertTrue(preferences.getBoolean("ai_single_question_analysis_enabled", false))
+        assertTrue(preferences.getBoolean("ai_single_question_analysis_default_migrated_v1", false))
+    }
+
+    @Test
+    fun `explicitly disabled single question ai setting is preserved after migration`() {
+        assertTrue(preferences.getBoolean("ai_single_question_analysis_default_migrated_v1", false))
+        QuizRepository.setAiSingleQuestionAnalysisEnabled(context, false)
         QuizRepository.resetForTesting()
         QuizRepository.init(context)
 
         assertFalse(QuizRepository.aiSingleQuestionAnalysisEnabled)
+        assertFalse(preferences.getBoolean("ai_single_question_analysis_enabled", true))
     }
 
     @Test

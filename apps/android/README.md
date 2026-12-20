@@ -6,7 +6,7 @@
 |------|-----|
 | 应用名 | FUFUQuiz |
 | applicationId | `com.fufu.quiz` |
-| 版本 | 1.2.1 (versionCode 5) |
+| 版本 | 1.2.2 (versionCode 6) |
 | 入口 | `MainActivity`（Kotlin + Jetpack Compose + Material3） |
 | minSdk / targetSdk | 26 / 34 |
 
@@ -17,7 +17,7 @@ cd apps/android
 ./gradlew assembleNativeRelease     # 唯一的 release APK
 ```
 
-APK 输出：`app/build/outputs/fufuquiz/FUFUQuiz-v1.2.1.apk`
+APK 输出：`app/build/outputs/fufuquiz/FUFUQuiz-v1.2.2.apk`
 
 也可以直接用 GitHub Actions：Actions → `Build APK` → Run workflow，产物在运行页面的 Artifacts 里。
 

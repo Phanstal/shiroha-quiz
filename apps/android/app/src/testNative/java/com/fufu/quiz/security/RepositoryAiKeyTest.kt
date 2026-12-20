@@ -60,10 +60,12 @@ class RepositoryAiKeyTest {
         secrets.put("webdav_password", "test-webdav-password")
         QuizRepository.setAiInterfaceConfig(context, "DeepSeek", "https://example.com/v1", "test-only-ai-key", "model")
         QuizRepository.clearAiConfig(context)
+        assertTrue("清空接口配置不应关闭题目页 AI 分析开关", QuizRepository.aiSingleQuestionAnalysisEnabled)
         QuizRepository.resetForTesting()
         QuizRepository.init(context)
         assertEquals("", QuizRepository.aiApiKey)
         assertFalse(preferences.contains("ai_api_key"))
+        assertTrue(QuizRepository.aiSingleQuestionAnalysisEnabled)
         assertEquals("test-mineru-token", secrets.get("mineru_precise_token"))
         assertEquals("test-webdav-password", secrets.get("webdav_password"))
     }
