@@ -1196,7 +1196,7 @@ private fun AiSettingsPanel(context: Context) {
             onValueChange = { apiBaseUrl = it },
             label = { Text("API 地址") },
             placeholder = { Text("https://api.example.com/v1") },
-            supportingText = { Text("支持 HTTP 回环 / 内网模型；HTTP 明文传输，请仅在可信网络使用。手机的 127.0.0.1 指向手机自身。") },
+            supportingText = { Text("支持 HTTP / HTTPS 地址（含自建与公网接口）；HTTP 为明文传输，API Key、题干和作答内容可能被同网络窃听，请仅在可信网络使用，优先 HTTPS。地址可填基础路径或完整 /chat/completions 地址；手机的 127.0.0.1 指向手机自身。") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
@@ -1204,7 +1204,7 @@ private fun AiSettingsPanel(context: Context) {
         OutlinedTextField(
             value = apiKey,
             onValueChange = { apiKey = it },
-            label = { Text("API Key（HTTP 内网模型可留空）") },
+            label = { Text("API Key（HTTP 自建接口可留空）") },
             placeholder = { Text("sk-...") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
@@ -1230,8 +1230,14 @@ private fun AiSettingsPanel(context: Context) {
                         apiKey = apiKey,
                         modelName = modelName
                     )
-                    statusText = QuizRepository.aiCredentialWarning ?: if (saved) "AI 接口配置已保存。" else "AI 接口配置保存失败。"
-                    statusWarning = !saved || QuizRepository.aiCredentialWarning != null
+                    val isHttpEndpoint = apiBaseUrl.trim().startsWith("http://", ignoreCase = true)
+                    statusText = QuizRepository.aiCredentialWarning ?: if (saved) {
+                        if (isHttpEndpoint) "AI 接口配置已保存。当前使用 HTTP 明文传输，请仅在可信网络使用。"
+                        else "AI 接口配置已保存。"
+                    } else {
+                        "AI 接口配置保存失败。"
+                    }
+                    statusWarning = !saved || isHttpEndpoint || QuizRepository.aiCredentialWarning != null
                 }
             ) {
                 Text("保存配置")

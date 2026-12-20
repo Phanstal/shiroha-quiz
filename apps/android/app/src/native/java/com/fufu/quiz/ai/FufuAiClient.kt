@@ -335,7 +335,7 @@ object FufuAiClient {
     ): String {
         val endpoint = AiEndpointPolicy.endpoint(apiBaseUrl)
         val timeoutMillis = timeoutSeconds.coerceIn(15, 180) * 1000
-        val client = AiEndpointPolicy.client(endpoint, timeoutMillis.toLong())
+        val client = AiEndpointPolicy.client(timeoutMillis.toLong())
 
         return try {
             val body = JSONObject()
@@ -375,7 +375,7 @@ object FufuAiClient {
         } catch (error: SocketTimeoutException) {
             throw IllegalStateException("AI 请求超时，请检查网络或适当调大超时秒数。", error)
         } catch (error: UnknownHostException) {
-            throw IllegalStateException("无法连接 AI 接口域名：${error.message.orEmpty()}。请检查地址或网络；HTTP 仅支持回环或内网。", error)
+            throw IllegalStateException("无法连接 AI 接口域名：${error.message.orEmpty()}。请检查地址、端口或网络。", error)
         } catch (error: IOException) {
             throw IllegalStateException("AI 网络请求失败：${error.message ?: "请检查接口地址和网络"}", error)
         } catch (error: JSONException) {
@@ -385,7 +385,7 @@ object FufuAiClient {
 
     private fun validateConfig(apiBaseUrl: String, apiKey: String, modelName: String) {
         checkAiInput(apiBaseUrl.trim().isNotBlank()) { "请先填写 API 地址。" }
-        checkAiInput(!AiEndpointPolicy.requiresApiKey(apiBaseUrl) || apiKey.trim().isNotBlank()) { "请先填写 API Key；HTTP 内网模型可留空。" }
+        checkAiInput(!AiEndpointPolicy.requiresApiKey(apiBaseUrl) || apiKey.trim().isNotBlank()) { "请先填写 API Key；HTTP 自建接口可留空。" }
         checkAiInput(modelName.trim().isNotBlank()) { "请先填写模型名称。" }
     }
 
@@ -396,7 +396,7 @@ object FufuAiClient {
     private fun formatHttpError(code: Int, responseText: String): String {
         val apiMessage = extractApiErrorMessage(responseText)
         val hint = when (code) {
-            in 300..399 -> "接口重定向已阻止，请直接填写最终的 HTTPS 或内网接口地址"
+            in 300..399 -> "接口重定向已阻止，请直接填写最终的 HTTP 或 HTTPS 接口地址"
             400 -> "请求格式或模型参数不被接口接受"
             401, 403 -> "API Key 无效、余额不足或无权限"
             404 -> "API 地址或模型路径不正确"

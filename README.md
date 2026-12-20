@@ -11,7 +11,7 @@ FUFUQuiz 是一个本地题库刷题工具，Android 原生实现（Kotlin + Jet
 | 方式 | 说明 |
 | --- | --- |
 | GitHub Actions | Actions → `Build APK` → Run workflow，运行结束后在 Artifacts 下载 `FUFUQuiz-apk` |
-| 本地构建 | `cd apps/android && ./gradlew assembleNativeRelease`，产物在 `app/build/outputs/fufuquiz/FUFUQuiz-v1.2.0.apk` |
+| 本地构建 | `cd apps/android && ./gradlew assembleNativeRelease`，产物在 `app/build/outputs/fufuquiz/FUFUQuiz-v1.2.1.apk` |
 
 系统要求：Android 8.0（API 26）及以上。
 
