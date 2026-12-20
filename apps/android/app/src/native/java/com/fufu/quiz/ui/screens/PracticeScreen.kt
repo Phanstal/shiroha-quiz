@@ -51,6 +51,7 @@ import androidx.compose.material.icons.automirrored.rounded.TextSnippet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -920,7 +921,6 @@ fun PracticeScreen(
         val canShowSingleQuestionAiAnalysis = question.type != QuestionType.CLOZE && QuizRepository.aiSingleQuestionAnalysisEnabled && (isReciteMode || effectiveResult != null)
         val singleQuestionAiSession = singleQuestionAiSessions[currentSessionKey] ?: SingleQuestionAiSessionState()
         var showSingleQuestionAiReanalyzeConfirm by remember(currentSessionKey) { mutableStateOf(false) }
-        var showSingleQuestionAiSaveConfirm by remember(currentSessionKey) { mutableStateOf(false) }
         val updateSingleQuestionAiSession: ((SingleQuestionAiSessionState) -> SingleQuestionAiSessionState) -> Unit = { transform ->
             val currentState = singleQuestionAiSessions[currentSessionKey] ?: SingleQuestionAiSessionState()
             singleQuestionAiSessions[currentSessionKey] = transform(currentState)
@@ -943,6 +943,7 @@ fun PracticeScreen(
                     val requestUserAnswer = effectiveResult?.userAnswer ?: displayedSelection
                     val aiQuestion = practiceQuestionForDisplay(question, displayOptions)
                     val aiUserAnswer = practiceAnswersForDisplay(requestUserAnswer, displayAnswerMap)
+                    val aiReferenceAnswer = practiceAnswersForDisplay(question.answer, displayAnswerMap)
                     val result = runCatching {
                         withContext(Dispatchers.IO) {
                             FufuAiClient.analyzeSingleQuestion(
@@ -951,6 +952,7 @@ fun PracticeScreen(
                                 modelName = QuizRepository.aiModelName,
                                 question = aiQuestion,
                                 userAnswer = aiUserAnswer,
+                                referenceAnswer = aiReferenceAnswer,
                                 timeoutSeconds = QuizRepository.aiTimeoutSeconds
                             )
                         }
@@ -960,6 +962,8 @@ fun PracticeScreen(
                             state.copy(
                                 initialAnalysis = analysis,
                                 analysis = analysis,
+                                answerDraft = analysis.suggestedAnswer.trim(),
+                                analysisDraft = practiceAnalysisForDisplay(analysis.analysis, displayOptions),
                                 messages = emptyList(),
                                 followUpExpanded = false,
                                 followUpText = "",
@@ -1008,6 +1012,7 @@ fun PracticeScreen(
                         val requestUserAnswer = effectiveResult?.userAnswer ?: displayedSelection
                         val aiQuestion = practiceQuestionForDisplay(question, displayOptions)
                         val aiUserAnswer = practiceAnswersForDisplay(requestUserAnswer, displayAnswerMap)
+                        val aiReferenceAnswer = practiceAnswersForDisplay(question.answer, displayAnswerMap)
                         val conversation = currentAiState.messages.map { message ->
                             AiSingleQuestionConversationMessage(
                                 role = if (message.isUser) "user" else "assistant",
@@ -1022,8 +1027,9 @@ fun PracticeScreen(
                                     modelName = QuizRepository.aiModelName,
                                     question = aiQuestion,
                                     userAnswer = aiUserAnswer,
+                                    referenceAnswer = aiReferenceAnswer,
                                     initialAnalysis = initialAnalysis,
-                                    currentAnalysisDraft = currentAnalysis.analysis,
+                                    currentAnalysisDraft = currentAiState.analysisDraft.ifBlank { currentAnalysis.analysis },
                                     conversation = conversation,
                                     followUp = followUp,
                                     timeoutSeconds = QuizRepository.aiTimeoutSeconds
@@ -1033,13 +1039,15 @@ fun PracticeScreen(
                         result.onSuccess { followUpResult ->
                             updateSingleQuestionAiSession { state ->
                                 val activeAnalysis = state.analysis ?: currentAnalysis
+                                val revisedDisplayAnalysis = practiceAnalysisForDisplay(followUpResult.revisedAnalysis, displayOptions)
                                 state.copy(
                                     analysis = activeAnalysis.copy(
-                                        analysis = followUpResult.revisedAnalysis,
+                                        analysis = revisedDisplayAnalysis,
                                         confidence = followUpResult.confidence,
                                         needsReview = activeAnalysis.needsReview || followUpResult.needsReview,
                                         warning = mergeAiWarnings(activeAnalysis.warning, followUpResult.warning)
                                     ),
+                                    analysisDraft = revisedDisplayAnalysis,
                                     messages = state.messages + listOf(
                                         SingleQuestionAiChatMessage(isUser = true, content = followUp),
                                         SingleQuestionAiChatMessage(isUser = false, content = followUpResult.reply)
@@ -1064,22 +1072,43 @@ fun PracticeScreen(
         }
         val saveSingleQuestionAiAnalysis: () -> Unit = {
             val currentAiState = singleQuestionAiSessions[currentSessionKey] ?: SingleQuestionAiSessionState()
-            val analysisDraft = currentAiState.analysis?.analysis.orEmpty().trim()
+            val parsedAnswer = parseAiReferenceAnswerDraft(
+                raw = currentAiState.answerDraft,
+                question = question,
+                displayOptions = displayOptions
+            )
+            val analysisDraft = currentAiState.analysisDraft.trim()
             val analysisForStorage = practiceAnalysisForStorage(analysisDraft, displayOptions).trim()
-            if (analysisDraft.isBlank()) {
-                updateSingleQuestionAiSession { state -> state.copy(error = "没有可保存的 AI 解析。") }
-            } else if (QuizRepository.updateCurrentPracticeQuestionAnalysis(analysisForStorage)) {
-                updateSingleQuestionAiSession { state ->
-                    state.copy(
-                        error = null,
-                        saveNotice = "AI解析已保存到题库，当前答题结果保持不变。"
-                    )
+            when {
+                parsedAnswer.error != null -> {
+                    updateSingleQuestionAiSession { state -> state.copy(error = parsedAnswer.error, saveNotice = null) }
                 }
-            } else {
-                updateSingleQuestionAiSession { state ->
-                    state.copy(error = "保存失败：未找到这道题的源题库。", saveNotice = null)
+                analysisDraft.isBlank() || analysisForStorage.isBlank() -> {
+                    updateSingleQuestionAiSession { state -> state.copy(error = "解析草稿不能为空。", saveNotice = null) }
+                }
+                QuizRepository.updateCurrentPracticeQuestionAnswerAndAnalysis(
+                    referenceAnswer = parsedAnswer.answer,
+                    blankAnswers = parsedAnswer.blankAnswers,
+                    analysis = analysisForStorage
+                ) -> {
+                    updateSingleQuestionAiSession { state ->
+                        state.copy(
+                            error = null,
+                            saveNotice = "已替换本题的解析和参考答案；当前已作答的判分保持不变，重新开始练习后按新答案判分。"
+                        )
+                    }
+                }
+                else -> {
+                    updateSingleQuestionAiSession { state ->
+                        state.copy(error = "替换失败：未找到这道题的源题库，或答案/解析格式无效。", saveNotice = null)
+                    }
                 }
             }
+        }
+        val cancelSingleQuestionAiDraft: () -> Unit = {
+            singleQuestionAiSessions[currentSessionKey] = SingleQuestionAiSessionState(
+                saveNotice = "已取消编辑，本题未修改。"
+            )
         }
 
         val showInkOnDevice = LocalConfiguration.current.smallestScreenWidthDp >= 600 ||
@@ -1106,6 +1135,12 @@ fun PracticeScreen(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(FufuSpacing.Lg)) {
+            if (QuizRepository.practiceSessionRestored && practiceQuestions.isNotEmpty()) {
+                NoticeCard(
+                    "已恢复上次未完成的练习进度（第 ${QuizRepository.practiceIndex + 1} / ${practiceQuestions.size} 题），已作答结果和草稿均已保留，可继续作答。",
+                    warning = false
+                )
+            }
             if (isPracticeProgressExpanded) {
                 PracticeProgressCard(
                     total = if (isBatchPractice) batchGroupTotal else practiceQuestions.size,
@@ -1554,7 +1589,6 @@ fun PracticeScreen(
                     Spacer(Modifier.height(14.dp))
                     SingleQuestionAiAnalysisPanel(
                         session = singleQuestionAiSession,
-                        currentBankAnalysis = practiceAnalysisForDisplay(question.analysis, displayOptions),
                         onAnalyze = {
                             if (singleQuestionAiSession.analysis != null || singleQuestionAiSession.messages.isNotEmpty()) {
                                 showSingleQuestionAiReanalyzeConfirm = true
@@ -1575,17 +1609,18 @@ fun PracticeScreen(
                             updateSingleQuestionAiSession { state -> state.copy(followUpText = value, error = null) }
                         },
                         onSendFollowUp = sendSingleQuestionAiFollowUp,
-                        onSave = {
-                            val aiAnalysis = singleQuestionAiSession.analysis
-                            val requiresConfirmation = question.analysis.isNotBlank() ||
-                                aiAnalysis?.matchesLocalAnswer == false ||
-                                aiAnalysis?.needsReview == true
-                            if (requiresConfirmation) {
-                                showSingleQuestionAiSaveConfirm = true
-                            } else {
-                                saveSingleQuestionAiAnalysis()
+                        onAnswerDraftChange = { value ->
+                            updateSingleQuestionAiSession { state ->
+                                state.copy(answerDraft = value, error = null, saveNotice = null)
                             }
-                        }
+                        },
+                        onAnalysisDraftChange = { value ->
+                            updateSingleQuestionAiSession { state ->
+                                state.copy(analysisDraft = value, error = null, saveNotice = null)
+                            }
+                        },
+                        onApply = saveSingleQuestionAiAnalysis,
+                        onCancelEdit = cancelSingleQuestionAiDraft
                     )
                 }
             }
@@ -1595,7 +1630,7 @@ fun PracticeScreen(
                     onDismissRequest = { showSingleQuestionAiReanalyzeConfirm = false },
                     title = { Text("重新生成AI解析？") },
                     text = {
-                        Text("重新生成成功后会清空当前题目的追问记录，但不会修改已经保存到题库的解析。")
+                        Text("重新生成成功后会清空当前题目的参考答案/解析草稿与追问记录，但不会修改已经保存到题库的内容。")
                     },
                     confirmButton = {
                         TextButton(
@@ -1609,39 +1644,6 @@ fun PracticeScreen(
                     },
                     dismissButton = {
                         TextButton(onClick = { showSingleQuestionAiReanalyzeConfirm = false }) {
-                            Text("取消")
-                        }
-                    }
-                )
-            }
-
-            if (showSingleQuestionAiSaveConfirm) {
-                val aiAnalysis = singleQuestionAiSession.analysis
-                val confirmMessage = buildString {
-                    if (aiAnalysis?.matchesLocalAnswer == false || aiAnalysis?.needsReview == true) {
-                        append("AI判断与题库答案可能不一致，或当前结果需要人工确认。\n\n")
-                    }
-                    if (question.analysis.isNotBlank()) {
-                        append("当前题目已有解析，保存后将使用AI解析草稿覆盖原解析。\n\n")
-                    }
-                    append("本次操作只更新本题解析，不会修改题库答案，也不会清除当前答题结果。")
-                }
-                AlertDialog(
-                    onDismissRequest = { showSingleQuestionAiSaveConfirm = false },
-                    title = { Text("确认保存AI解析？") },
-                    text = { Text(confirmMessage) },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                showSingleQuestionAiSaveConfirm = false
-                                saveSingleQuestionAiAnalysis()
-                            }
-                        ) {
-                            Text(if (question.analysis.isNotBlank()) "确认覆盖" else "确认保存")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showSingleQuestionAiSaveConfirm = false }) {
                             Text("取消")
                         }
                     }
@@ -3638,6 +3640,8 @@ private data class SingleQuestionAiChatMessage(
 private data class SingleQuestionAiSessionState(
     val initialAnalysis: AiSingleQuestionAnalysis? = null,
     val analysis: AiSingleQuestionAnalysis? = null,
+    val answerDraft: String = "",
+    val analysisDraft: String = "",
     val messages: List<SingleQuestionAiChatMessage> = emptyList(),
     val followUpExpanded: Boolean = false,
     val followUpText: String = "",
@@ -3649,20 +3653,18 @@ private data class SingleQuestionAiSessionState(
 @Composable
 private fun SingleQuestionAiAnalysisPanel(
     session: SingleQuestionAiSessionState,
-    currentBankAnalysis: String,
     onAnalyze: () -> Unit,
     onToggleFollowUp: () -> Unit,
     onFollowUpTextChange: (String) -> Unit,
     onSendFollowUp: () -> Unit,
-    onSave: () -> Unit
+    onAnswerDraftChange: (String) -> Unit,
+    onAnalysisDraftChange: (String) -> Unit,
+    onApply: () -> Unit,
+    onCancelEdit: () -> Unit
 ) {
     val analysis = session.analysis
     val isLoading = session.loadingAction != null
-    val isSaved = analysis?.analysis
-        ?.trim()
-        ?.takeIf { it.isNotBlank() }
-        ?.let { it == currentBankAnalysis.trim() }
-        ?: false
+    val hasDraft = analysis != null
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -3671,8 +3673,8 @@ private fun SingleQuestionAiAnalysisPanel(
         ) {
             ActionPillButton(
                 icon = Icons.Rounded.AutoAwesome,
-                text = if (session.loadingAction == SingleQuestionAiLoadingAction.ANALYZE) "生成中" else "AI补解析",
-                primary = analysis == null,
+                text = if (session.loadingAction == SingleQuestionAiLoadingAction.ANALYZE) "生成中" else if (hasDraft) "重新生成" else "AI补解析",
+                primary = !hasDraft,
                 enabled = !isLoading,
                 modifier = Modifier
                     .weight(1.05f)
@@ -3684,28 +3686,17 @@ private fun SingleQuestionAiAnalysisPanel(
                 icon = Icons.Rounded.EditNote,
                 text = if (session.loadingAction == SingleQuestionAiLoadingAction.FOLLOW_UP) "追问中" else "追问",
                 primary = false,
-                enabled = analysis != null && !isLoading,
+                enabled = hasDraft && !isLoading,
                 modifier = Modifier
                     .weight(0.85f)
                     .height(46.dp),
                 fillWidthContent = true,
                 onClick = onToggleFollowUp
             )
-            ActionPillButton(
-                icon = Icons.Rounded.CheckCircle,
-                text = if (isSaved) "已保存" else "保存到题库",
-                primary = analysis != null && !isSaved,
-                enabled = analysis?.analysis?.isNotBlank() == true && !isLoading && !isSaved,
-                modifier = Modifier
-                    .weight(1.3f)
-                    .height(46.dp),
-                fillWidthContent = true,
-                onClick = onSave
-            )
         }
 
         when (session.loadingAction) {
-            SingleQuestionAiLoadingAction.ANALYZE -> NoticeCard("AI 正在生成本题解析，请稍候。", warning = false)
+            SingleQuestionAiLoadingAction.ANALYZE -> NoticeCard("AI 正在生成参考答案与解析草稿，请稍候。", warning = false)
             SingleQuestionAiLoadingAction.FOLLOW_UP -> NoticeCard("AI 正在结合原题和对话继续回答，请稍候。", warning = false)
             null -> Unit
         }
@@ -3717,6 +3708,14 @@ private fun SingleQuestionAiAnalysisPanel(
         }
         analysis?.let { result ->
             SingleQuestionAiResultCard(result)
+            SingleQuestionAiEditableDraftCard(
+                session = session,
+                enabled = !isLoading,
+                onAnswerDraftChange = onAnswerDraftChange,
+                onAnalysisDraftChange = onAnalysisDraftChange,
+                onApply = onApply,
+                onCancelEdit = onCancelEdit
+            )
         }
         if (session.messages.isNotEmpty()) {
             SingleQuestionAiConversationCard(session.messages)
@@ -3743,6 +3742,88 @@ private fun SingleQuestionAiAnalysisPanel(
                     .height(46.dp),
                 fillWidthContent = true,
                 onClick = onSendFollowUp
+            )
+        }
+    }
+}
+
+@Composable
+private fun SingleQuestionAiEditableDraftCard(
+    session: SingleQuestionAiSessionState,
+    enabled: Boolean,
+    onAnswerDraftChange: (String) -> Unit,
+    onAnalysisDraftChange: (String) -> Unit,
+    onApply: () -> Unit,
+    onCancelEdit: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = FufuColors.CardWhite68,
+        border = BorderStroke(FufuDimens.Hairline, FufuColors.LineSoft)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "确认草稿（可直接编辑）",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            OutlinedTextField(
+                value = session.answerDraft,
+                onValueChange = onAnswerDraftChange,
+                label = { Text("参考答案") },
+                placeholder = { Text("客观题填字母，多空题每空一行或使用分号分隔") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 8,
+                enabled = enabled,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default)
+            )
+            OutlinedTextField(
+                value = session.analysisDraft,
+                onValueChange = onAnalysisDraftChange,
+                label = { Text("解析") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 5,
+                maxLines = 14,
+                enabled = enabled,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ActionPillButton(
+                    icon = Icons.Rounded.Close,
+                    text = "取消",
+                    primary = false,
+                    enabled = enabled,
+                    modifier = Modifier
+                        .weight(0.8f)
+                        .height(46.dp),
+                    fillWidthContent = true,
+                    onClick = onCancelEdit
+                )
+                ActionPillButton(
+                    icon = Icons.Rounded.CheckCircle,
+                    text = "替换解析和参考答案",
+                    primary = session.answerDraft.isNotBlank() && session.analysisDraft.isNotBlank(),
+                    enabled = enabled && session.answerDraft.isNotBlank() && session.analysisDraft.isNotBlank(),
+                    modifier = Modifier
+                        .weight(1.6f)
+                        .height(46.dp),
+                    fillWidthContent = true,
+                    onClick = onApply
+                )
+            }
+            Text(
+                text = "一键替换只更新本题的参考答案和解析；当前已作答的判分保持不变，重新开始练习后按新答案判分。",
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -3810,21 +3891,16 @@ private fun SingleQuestionAiResultCard(result: AiSingleQuestionAnalysis) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "AI解析草稿",
+                    text = "AI草稿说明",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 StatusChip(text = aiConfidenceLabel(result.confidence))
             }
-            Text(
-                text = "参考答案：${result.suggestedAnswer}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
             result.matchesLocalAnswer?.let { matched ->
                 Text(
-                    text = if (matched) "与题库答案：一致" else "与题库答案：可能不一致，建议人工确认",
+                    text = if (matched) "与题库答案：一致" else "与题库答案：可能不一致，建议核对下方草稿",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                 )
@@ -3837,11 +3913,6 @@ private fun SingleQuestionAiResultCard(result: AiSingleQuestionAnalysis) {
                     fontWeight = FontWeight.SemiBold
                 )
             }
-            MathText(
-                text = formatAnalysisForDisplay(result.analysis),
-                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
             result.warning.takeIf { it.isNotBlank() }?.let { warning ->
                 Text(
                     text = "提示：$warning",
@@ -3850,8 +3921,8 @@ private fun SingleQuestionAiResultCard(result: AiSingleQuestionAnalysis) {
                 )
             }
             Text(
-                text = "保存时只更新本题解析，不会修改题库答案。",
-                style = MaterialTheme.typography.bodySmall,
+                text = "AI 建议的参考答案与解析已填入下方编辑框，尚未写入题库，请核对并修改后再替换。",
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -3885,6 +3956,98 @@ private data class PracticeDisplayOption(
     val originalKey: String,
     val text: String
 )
+
+private data class AiReferenceAnswerDraftParseResult(
+    val answer: List<String> = emptyList(),
+    val blankAnswers: List<List<String>> = emptyList(),
+    val error: String? = null
+)
+
+private fun parseAiReferenceAnswerDraft(
+    raw: String,
+    question: Question,
+    displayOptions: List<PracticeDisplayOption>
+): AiReferenceAnswerDraftParseResult {
+    val trimmedRaw = raw.trim()
+    if (trimmedRaw.isBlank()) {
+        return AiReferenceAnswerDraftParseResult(error = "参考答案草稿不能为空。")
+    }
+    return when (question.type) {
+        QuestionType.SINGLE,
+        QuestionType.MULTIPLE,
+        QuestionType.JUDGE -> {
+            if (question.type == QuestionType.JUDGE) {
+                val judgeOriginal = judgeDraftOriginalKey(trimmedRaw, displayOptions)
+                if (judgeOriginal != null) {
+                    return AiReferenceAnswerDraftParseResult(answer = listOf(judgeOriginal))
+                }
+            }
+            val displayAsOptions = displayOptions.map { Option(key = it.displayKey, text = it.text) }
+            val parsed = parseQuickEditAnswer(trimmedRaw, question.type, displayAsOptions)
+            if (parsed.isEmpty()) {
+                AiReferenceAnswerDraftParseResult(error = "请按题目选项填写参考答案，例如 A 或 A/B。")
+            } else {
+                val displayToOriginal = displayOptions.associate { option ->
+                    option.displayKey.trim().uppercase() to option.originalKey.trim().uppercase()
+                }
+                val mapped = parsed
+                    .map { token -> displayToOriginal[token.trim().uppercase()] ?: token.trim().uppercase() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                if (mapped.isEmpty()) {
+                    AiReferenceAnswerDraftParseResult(error = "参考答案与当前题目选项不匹配，请填写有效选项字母。")
+                } else {
+                    AiReferenceAnswerDraftParseResult(answer = mapped)
+                }
+            }
+        }
+        QuestionType.BLANK -> {
+            if (MultiBlankSupport.hasStructuredAnswers(question)) {
+                val expectedCount = question.blankAnswers.size
+                val parts = MultiBlankSupport.splitReliableParts(normalizeQuickEditMultilineText(trimmedRaw), expectedCount)
+                if (parts == null || parts.size != expectedCount || parts.any { it.isBlank() }) {
+                    AiReferenceAnswerDraftParseResult(
+                        error = "本题为多空填空题（共 $expectedCount 空），请每空一行，或使用分号/竖线分隔各空答案。"
+                    )
+                } else {
+                    val groups = parts.map { part -> listOf(part.trim()) }
+                    val compatibility = MultiBlankSupport.compatibilityAnswer(groups)
+                    if (compatibility.isEmpty()) {
+                        AiReferenceAnswerDraftParseResult(error = "多空填空题的参考答案不能为空。")
+                    } else {
+                        AiReferenceAnswerDraftParseResult(answer = compatibility, blankAnswers = groups)
+                    }
+                }
+            } else {
+                AiReferenceAnswerDraftParseResult(answer = listOf(normalizeQuickEditMultilineText(trimmedRaw)))
+            }
+        }
+        QuestionType.SHORT,
+        QuestionType.CLOZE -> AiReferenceAnswerDraftParseResult(
+            answer = listOf(normalizeQuickEditMultilineText(trimmedRaw))
+        )
+    }
+}
+
+private fun judgeDraftOriginalKey(
+    raw: String,
+    displayOptions: List<PracticeDisplayOption>
+): String? {
+    val upper = raw.trim().uppercase()
+    val wantsTrue = upper in setOf("正确", "对", "是", "TRUE", "T", "√")
+    val wantsFalse = upper in setOf("错误", "错", "否", "FALSE", "F", "×", "X")
+    if (!wantsTrue && !wantsFalse) return null
+    val matched = displayOptions.firstOrNull { option ->
+        val text = option.text.trim()
+        if (wantsTrue) {
+            text.contains("正确") || text == "对" || text == "是" || text.equals("true", ignoreCase = true) || text == "√"
+        } else {
+            text.contains("错误") || text == "错" || text == "否" || text.equals("false", ignoreCase = true) || text == "×"
+        }
+    } ?: displayOptions.getOrNull(if (wantsTrue) 0 else 1)
+    return (matched?.originalKey?.trim()?.uppercase() ?: if (wantsTrue) "A" else "B")
+        .takeIf { it.isNotBlank() }
+}
 
 private fun practiceDisplayOptions(
     question: Question,

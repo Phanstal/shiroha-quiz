@@ -148,6 +148,7 @@ object FufuAiClient {
         modelName: String,
         question: Question,
         userAnswer: List<String> = emptyList(),
+        referenceAnswer: List<String> = question.answer,
         timeoutSeconds: Int = DEFAULT_AI_TIMEOUT_SECONDS
     ): AiSingleQuestionAnalysis {
         validateConfig(apiBaseUrl, apiKey, modelName)
@@ -161,7 +162,8 @@ object FufuAiClient {
                 .put("outputFormat", singleQuestionAnalysisOutputContract())
                 .put("question", questionsToJson(listOf(question)).optJSONObject(0))
                 .put("userAnswer", JSONArray().also { array -> userAnswer.forEach { array.put(it) } })
-                .put("note", "AI 结果只用于练习复盘参考，不会自动修改题库答案或解析。")
+                .put("referenceAnswer", JSONArray().also { array -> referenceAnswer.forEach { array.put(it) } })
+                .put("note", "suggestedAnswer 与 analysis 是用户确认后可替换题库参考答案与解析的草稿，不会自动修改题库；请结合 needsReview 与 confidence 判断是否采纳。")
                 .toString(),
             timeoutSeconds = timeoutSeconds.coerceIn(15, 180)
         )
@@ -174,6 +176,7 @@ object FufuAiClient {
         modelName: String,
         question: Question,
         userAnswer: List<String> = emptyList(),
+        referenceAnswer: List<String> = question.answer,
         initialAnalysis: AiSingleQuestionAnalysis,
         currentAnalysisDraft: String,
         conversation: List<AiSingleQuestionConversationMessage>,
@@ -217,11 +220,12 @@ object FufuAiClient {
                 .put("outputFormat", singleQuestionFollowUpOutputContract())
                 .put("question", questionsToJson(listOf(question)).optJSONObject(0))
                 .put("userAnswer", JSONArray().also { array -> userAnswer.forEach { array.put(it) } })
+                .put("referenceAnswer", JSONArray().also { array -> referenceAnswer.forEach { array.put(it) } })
                 .put("initialAnalysis", initialAnalysisJson)
                 .put("currentAnalysisDraft", currentAnalysisDraft.trim())
                 .put("conversation", history)
                 .put("followUp", normalizedFollowUp)
-                .put("note", "reply 用于继续对话；revisedAnalysis 必须是可独立保存到题库的完整解析。")
+                .put("note", "reply 用于继续对话；revisedAnalysis 是用户确认后可独立保存到题库、替换原解析的完整解析草稿，不会自动修改题库。")
                 .toString(),
             timeoutSeconds = timeoutSeconds.coerceIn(15, 180)
         )
@@ -838,21 +842,21 @@ object FufuAiClient {
     private fun singleQuestionAnalysisOutputContract(): JSONObject {
         return JSONObject()
             .put("questionId", "题目ID")
-            .put("suggestedAnswer", "AI 独立判断的参考答案")
+            .put("suggestedAnswer", "AI 独立判断的参考答案草稿；用户确认后可直接保存替换题库参考答案")
             .put("matchesLocalAnswer", true)
-            .put("analysis", "AI 解析、排除依据或简答题参考要点")
+            .put("analysis", "完整解析草稿；用户确认后可直接保存替换题库解析，不依赖聊天上下文")
             .put("confidence", "HIGH / MEDIUM / LOW")
             .put("needsReview", false)
-            .put("warning", "不确定或疑似题库答案异常时填写；否则为空")
+            .put("warning", "不确定、信息不足或疑似题库参考答案异常时填写；否则为空")
     }
 
     private fun singleQuestionFollowUpOutputContract(): JSONObject {
         return JSONObject()
             .put("reply", "直接回答用户本次追问")
-            .put("revisedAnalysis", "结合追问完善后的完整题库解析；必须可脱离对话独立阅读")
+            .put("revisedAnalysis", "结合追问完善后的完整解析草稿；用户确认后可直接保存替换题库解析，必须可脱离对话独立阅读")
             .put("confidence", "HIGH / MEDIUM / LOW")
             .put("needsReview", false)
-            .put("warning", "不确定、题库答案疑似异常或追问与题目无关时填写；否则为空")
+            .put("warning", "不确定、题库参考答案疑似异常或追问与题目无关时填写；否则为空")
     }
 
     private fun refactorOutputContract(requestedMode: String): JSONObject {

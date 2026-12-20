@@ -175,8 +175,12 @@ object QuizRepository {
     const val SEQUENTIAL_START_CUSTOM = "custom"
     const val WRONG_BOOK_SCOPE_CURRENT_BANK = "current_bank"
     const val WRONG_BOOK_SCOPE_ALL_BANKS = "all_banks"
+    const val WRONG_BOOK_CHAPTER_ALL_KEY = "all"
+    const val WRONG_BOOK_CHAPTER_UNSET_KEY = "__unset__"
+    private const val WRONG_BOOK_CHAPTER_PREFIX = "chapter:"
     const val PRACTICE_SCOPE_BANK = "BANK"
     const val PRACTICE_SCOPE_GROUP = "GROUP"
+    private const val PRACTICE_SESSION_VERSION = 1
 
     private const val PREFS_NAME = "fufu_quiz_native"
     private const val KEY_BANKS = "banks"
@@ -208,6 +212,7 @@ object QuizRepository {
     private const val KEY_WRONG_BOOK_ADVANCED_REVIEW_SETTINGS_ENABLED = "wrong_book_advanced_review_settings_enabled"
     private const val KEY_REMEMBER_WRONG_BOOK_STATE = "remember_wrong_book_state"
     private const val KEY_WRONG_BOOK_REMEMBERED_SCOPE_KEY = "wrong_book_remembered_scope_key"
+    private const val KEY_WRONG_BOOK_REMEMBERED_CHAPTER_KEY = "wrong_book_remembered_chapter_key"
     private const val KEY_WRONG_BOOK_REMEMBERED_FILTER = "wrong_book_remembered_filter"
     private const val KEY_WRONG_BOOK_REMEMBERED_SORT = "wrong_book_remembered_sort"
     private const val KEY_WRONG_BOOK_REMEMBERED_TYPE_NAMES = "wrong_book_remembered_type_names"
@@ -217,6 +222,7 @@ object QuizRepository {
     private const val KEY_PRACTICE_PREFERRED_CUSTOM_COUNT = "practice_preferred_custom_count"
     private const val KEY_PRACTICE_PREFERRED_ORDER_MODE = "practice_preferred_order_mode"
     private const val KEY_PRACTICE_SEQUENTIAL_PROGRESS = "practice_sequential_progress"
+    private const val KEY_PRACTICE_ACTIVE_SESSION = "practice_active_session_v1"
     private const val KEY_PRACTICE_RECITE_SEQUENTIAL_PROGRESS = "practice_recite_sequential_progress"
     private const val KEY_PRACTICE_PREFERRED_TYPE_NAMES = "practice_preferred_type_names"
     private const val KEY_PRACTICE_PREFERRED_MODE = "practice_preferred_mode"
@@ -326,6 +332,8 @@ object QuizRepository {
         private set
     var rememberedWrongBookScopeKey by mutableStateOf("all")
         private set
+    var rememberedWrongBookChapterKey by mutableStateOf(WRONG_BOOK_CHAPTER_ALL_KEY)
+        private set
     var rememberedWrongBookFilter by mutableStateOf("NOT_MASTERED")
         private set
     var rememberedWrongBookSort by mutableStateOf("RECENT_WRONG")
@@ -423,6 +431,9 @@ object QuizRepository {
     var practiceOptionShuffleSeed by mutableStateOf(0L)
         private set
     private var practiceSequentialNextIndexAfterComplete: Int? = null
+    private var suppressPracticeSessionPersistence = false
+    var practiceSessionRestored by mutableStateOf(false)
+        private set
 
     private var initialized by mutableStateOf(false)
     private var appContext: Context? = null
@@ -568,6 +579,10 @@ object QuizRepository {
             value = prefs.getString(KEY_WRONG_BOOK_REMEMBERED_SCOPE_KEY, "all"),
             availableBanks = sanitizedRestoredBanks
         )
+        rememberedWrongBookChapterKey = normalizeRememberedWrongBookChapterKey(
+            value = prefs.getString(KEY_WRONG_BOOK_REMEMBERED_CHAPTER_KEY, WRONG_BOOK_CHAPTER_ALL_KEY),
+            availableBanks = sanitizedRestoredBanks
+        )
         rememberedWrongBookFilter = normalizeRememberedWrongBookFilter(
             prefs.getString(KEY_WRONG_BOOK_REMEMBERED_FILTER, "NOT_MASTERED")
         )
@@ -632,7 +647,7 @@ object QuizRepository {
         aiRefactorEnabled = prefs.getBoolean(KEY_AI_REFACTOR_ENABLED, false)
         aiReviewEnabled = prefs.getBoolean(KEY_AI_REVIEW_ENABLED, false)
         aiAnalysisEnabled = prefs.getBoolean(KEY_AI_ANALYSIS_ENABLED, false)
-        aiSingleQuestionAnalysisEnabled = prefs.getBoolean(KEY_AI_SINGLE_QUESTION_ANALYSIS_ENABLED, false)
+        aiSingleQuestionAnalysisEnabled = prefs.getBoolean(KEY_AI_SINGLE_QUESTION_ANALYSIS_ENABLED, true)
         aiMissingAnswerReferenceEnabled = prefs.getBoolean(KEY_AI_MISSING_ANSWER_REFERENCE_ENABLED, false)
         aiOnlyAnomaly = prefs.getBoolean(KEY_AI_ONLY_ANOMALY, true)
         aiRequireConfirm = prefs.getBoolean(KEY_AI_REQUIRE_CONFIRM, true)
@@ -646,6 +661,7 @@ object QuizRepository {
         practiceSequentialProgress.putAll(sanitizeSequentialProgress(restoredSequentialProgress, sanitizedRestoredBanks))
         practiceReciteSequentialProgress.putAll(sanitizeSequentialProgress(restoredReciteSequentialProgress, sanitizedRestoredBanks))
         studyRecords.addAll(migratedStudyRecords)
+        restorePersistedPracticeSession()
         val questionIdIntegrityChanged = needsQuestionIdIntegrityMigration && (
             restoredBankRepairs.any { it.idChanged } ||
                 migratedWrongBook != restoredWrongBook ||
@@ -766,6 +782,7 @@ object QuizRepository {
         if (rememberedWrongBookScopeKey == "bank:$bankId") {
             rememberedWrongBookScopeKey = "all"
         }
+        rememberedWrongBookChapterKey = normalizeRememberedWrongBookChapterKey(rememberedWrongBookChapterKey, banks)
 
         if (removingActive || banks.none { it.id == activeBankId }) {
             activeBankId = banks.firstOrNull()?.id
@@ -1163,6 +1180,8 @@ object QuizRepository {
             practiceSequentialStartIndex = startIndex
             practiceSequentialUsesReciteProgress = useReciteProgress
             practiceSequentialNextIndexAfterComplete = if (nextIndex >= source.size) 0 else nextIndex
+            practiceSessionRestored = false
+            persistPracticeSession()
         }
         return started
     }
@@ -1285,6 +1304,8 @@ object QuizRepository {
         practiceSequentialStartIndex = null
         practiceSequentialUsesReciteProgress = false
         practiceSequentialNextIndexAfterComplete = null
+        practiceSessionRestored = false
+        persistPracticeSession()
         return true
     }
 
@@ -1467,6 +1488,100 @@ object QuizRepository {
 
         val sourceQuestion = banks[bankIndex].questions[questionIndex]
         val updatedQuestion = sanitizeQuestion(sourceQuestion.copy(analysis = normalizedAnalysis))
+        return replaceCurrentPracticeQuestionInPlace(
+            current = current,
+            targetBank = targetBank,
+            updatedQuestion = updatedQuestion,
+            refreshAnswerText = false
+        )
+    }
+
+    /**
+     * 用户在 AI 草稿确认后，同时替换当前题的题库参考答案与解析。
+     * 当前已作答的判分和错题历史保持不变，后续作答按新答案判定。
+     */
+    fun updateCurrentPracticeQuestionAnswerAndAnalysis(
+        referenceAnswer: List<String>,
+        blankAnswers: List<List<String>> = emptyList(),
+        analysis: String
+    ): Boolean {
+        val normalizedAnalysis = normalizeJsonMultilineText(analysis).trim()
+        if (normalizedAnalysis.isBlank()) return false
+        val current = currentPracticeQuestion() ?: return false
+        val targetBank = bankForPracticeQuestion(current) ?: return false
+        val bankIndex = banks.indexOfFirst { it.id == targetBank.id }
+        if (bankIndex < 0) return false
+        val questionIndex = banks[bankIndex].questions.indexOfFirst { it.id == current.id }
+        if (questionIndex < 0) return false
+
+        val sourceQuestion = banks[bankIndex].questions[questionIndex]
+        val cleanedAnswers = referenceAnswer
+            .map(::normalizeJsonAnswerText)
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (cleanedAnswers.isEmpty()) return false
+        val cleanedBlankGroups = blankAnswers.map { group ->
+            group.map(::normalizeJsonAnswerText).filter { it.isNotBlank() }.distinct()
+        }
+        if (cleanedBlankGroups.any { it.isEmpty() }) return false
+
+        val updatedQuestion = when (sourceQuestion.type) {
+            QuestionType.BLANK -> {
+                if (cleanedBlankGroups.isNotEmpty()) {
+                    sanitizeQuestion(
+                        MultiBlankSupport.withBlankAnswers(sourceQuestion, cleanedBlankGroups)
+                            .copy(analysis = normalizedAnalysis)
+                    )
+                } else {
+                    sanitizeQuestion(
+                        sourceQuestion.copy(
+                            answer = cleanedAnswers,
+                            blankAnswers = emptyList(),
+                            analysis = normalizedAnalysis
+                        )
+                    )
+                }
+            }
+            QuestionType.SINGLE,
+            QuestionType.MULTIPLE,
+            QuestionType.JUDGE -> {
+                val objectiveAnswers = cleanedAnswers.map { it.uppercase() }.distinct()
+                if (objectiveAnswers.isEmpty()) return false
+                sanitizeQuestion(
+                    sourceQuestion.copy(
+                        answer = objectiveAnswers,
+                        blankAnswers = emptyList(),
+                        analysis = normalizedAnalysis
+                    )
+                )
+            }
+            else -> sanitizeQuestion(
+                sourceQuestion.copy(
+                    answer = cleanedAnswers,
+                    blankAnswers = emptyList(),
+                    analysis = normalizedAnalysis
+                )
+            )
+        }
+        return replaceCurrentPracticeQuestionInPlace(
+            current = current,
+            targetBank = targetBank,
+            updatedQuestion = updatedQuestion,
+            refreshAnswerText = true
+        )
+    }
+
+    private fun replaceCurrentPracticeQuestionInPlace(
+        current: Question,
+        targetBank: QuizBank,
+        updatedQuestion: Question,
+        refreshAnswerText: Boolean
+    ): Boolean {
+        val bankIndex = banks.indexOfFirst { it.id == targetBank.id }
+        if (bankIndex < 0) return false
+        val questionIndex = banks[bankIndex].questions.indexOfFirst { it.id == current.id }
+        if (questionIndex < 0) return false
+
         val updatedQuestions = banks[bankIndex].questions.toMutableList()
         updatedQuestions[questionIndex] = updatedQuestion
         banks[bankIndex] = banks[bankIndex].copy(questions = updatedQuestions)
@@ -1485,11 +1600,30 @@ object QuizRepository {
             val sourceBankId = practiceQuestionBankIds[sessionKey] ?: targetBank.id
             val existing = practiceAnswerResults[sessionKey]
             if (sourceBankId == targetBank.id && existing?.question?.id == current.id) {
-                practiceAnswerResults[sessionKey] = existing.copy(question = updatedQuestion)
+                val revisedAnswerText = if (refreshAnswerText) {
+                    evaluateQuestion(question = updatedQuestion, userAnswer = existing.userAnswer).answerText
+                } else {
+                    existing.answerText
+                }
+                practiceAnswerResults[sessionKey] = existing.copy(
+                    question = updatedQuestion,
+                    answerText = revisedAnswerText,
+                    sourceBankId = existing.sourceBankId ?: targetBank.id,
+                    sourceBankName = existing.sourceBankName ?: targetBank.name
+                )
             }
         }
         practiceLastResult = practiceLastResult?.let { existing ->
-            if (existing.question.id == current.id) existing.copy(question = updatedQuestion) else existing
+            if (existing.question.id == current.id) {
+                val revisedAnswerText = if (refreshAnswerText) {
+                    evaluateQuestion(question = updatedQuestion, userAnswer = existing.userAnswer).answerText
+                } else {
+                    existing.answerText
+                }
+                existing.copy(question = updatedQuestion, answerText = revisedAnswerText)
+            } else {
+                existing
+            }
         }
 
         for (index in wrongBook.indices) {
@@ -1516,13 +1650,22 @@ object QuizRepository {
     }
 
     fun completePracticeSession() {
-        finishPracticeSessionIfNeeded(advanceSequentialProgress = true)
-        resetPracticeState()
+        finishAndClearPracticeState(advanceSequentialProgress = true)
     }
 
     fun endPracticeSession() {
-        finishPracticeSessionIfNeeded(advanceSequentialProgress = false)
-        resetPracticeState()
+        finishAndClearPracticeState(advanceSequentialProgress = false)
+    }
+
+    private fun finishAndClearPracticeState(advanceSequentialProgress: Boolean) {
+        suppressPracticeSessionPersistence = true
+        try {
+            finishPracticeSessionIfNeeded(advanceSequentialProgress = advanceSequentialProgress)
+            resetPracticeState()
+        } finally {
+            suppressPracticeSessionPersistence = false
+        }
+        persistPracticeSession()
     }
 
     fun canSaveSequentialProgressOnPracticeExit(): Boolean {
@@ -1533,9 +1676,15 @@ object QuizRepository {
 
     fun endPracticeSessionSavingSequentialProgress() {
         val progressSaved = saveSequentialProgressForPracticeExit()
-        finishPracticeSessionIfNeeded(advanceSequentialProgress = false)
-        resetPracticeState()
-        if (progressSaved) persist()
+        suppressPracticeSessionPersistence = true
+        try {
+            finishPracticeSessionIfNeeded(advanceSequentialProgress = false)
+            resetPracticeState()
+            if (progressSaved) persist()
+        } finally {
+            suppressPracticeSessionPersistence = false
+        }
+        persistPracticeSession()
     }
 
     fun nextQuestion() {
@@ -1544,6 +1693,8 @@ object QuizRepository {
         val maxIndex = if (practiceMode == PRACTICE_MODE_BATCH) practiceCurrentBatchEndIndex() else questions.lastIndex
         practiceIndex = (practiceIndex + 1).coerceAtMost(maxIndex)
         restorePracticeSelectionForCurrentQuestion()
+        practiceSessionRestored = false
+        persistPracticeSession()
     }
 
     fun previousQuestion() {
@@ -1552,6 +1703,8 @@ object QuizRepository {
         val minIndex = if (practiceMode == PRACTICE_MODE_BATCH) practiceCurrentBatchStartIndex() else 0
         practiceIndex = (practiceIndex - 1).coerceAtLeast(minIndex)
         restorePracticeSelectionForCurrentQuestion()
+        practiceSessionRestored = false
+        persistPracticeSession()
     }
 
     fun openWrongQuestion(entry: WrongQuestionEntry) {
@@ -1577,6 +1730,13 @@ object QuizRepository {
             practiceSessionScopeType = PRACTICE_SCOPE_BANK
             practiceSessionScopeName = bank.name
             practiceStartedAt = System.currentTimeMillis()
+            practiceOptionShuffleSeed = System.currentTimeMillis()
+            practiceSequentialBankId = null
+            practiceSequentialStartIndex = null
+            practiceSequentialUsesReciteProgress = false
+            practiceSequentialNextIndexAfterComplete = null
+            practiceSessionRestored = false
+            persistPracticeSession()
         }
     }
 
@@ -1838,6 +1998,8 @@ object QuizRepository {
                 }
             }
         }
+        practiceSessionRestored = false
+        persistPracticeSession()
     }
 
     fun setPracticeNextRequiresResult(context: Context, enabled: Boolean) {
@@ -1961,6 +2123,11 @@ object QuizRepository {
         persistWrongBookRememberedStatePreferences()
     }
 
+    fun wrongBookChapterKey(chapter: String): String {
+        val clean = chapter.trim()
+        return if (clean.isBlank()) WRONG_BOOK_CHAPTER_UNSET_KEY else WRONG_BOOK_CHAPTER_PREFIX + clean
+    }
+
     fun rememberedWrongBookTypes(): Set<QuestionType> {
         return rememberedWrongBookTypeNames
             .split(',')
@@ -1971,6 +2138,7 @@ object QuizRepository {
     fun rememberWrongBookState(
         context: Context,
         scopeKey: String,
+        chapterKey: String,
         filter: String,
         sort: String,
         types: Set<QuestionType>,
@@ -1980,6 +2148,7 @@ object QuizRepository {
         if (!rememberWrongBookStateEnabled) return
         appContext = context.applicationContext
         rememberedWrongBookScopeKey = normalizeRememberedWrongBookScopeKey(scopeKey, banks)
+        rememberedWrongBookChapterKey = normalizeRememberedWrongBookChapterKey(chapterKey, banks)
         rememberedWrongBookFilter = normalizeRememberedWrongBookFilter(filter)
         rememberedWrongBookSort = normalizeRememberedWrongBookSort(sort)
         rememberedWrongBookTypeNames = types
@@ -2296,6 +2465,7 @@ object QuizRepository {
                 )
             }
         }
+        practiceSessionRestored = false
         persist()
         return result
     }
@@ -2345,6 +2515,7 @@ object QuizRepository {
         practiceBatchSubmitted = true
         practiceIndex = practiceCurrentBatchStartIndex()
         restorePracticeSelectionForCurrentQuestion()
+        practiceSessionRestored = false
         persist()
         return true
     }
@@ -2429,6 +2600,7 @@ object QuizRepository {
             }
         }
         restorePracticeSelectionForCurrentQuestion()
+        practiceSessionRestored = false
         persist()
         return unsubmittedIndexes.size
     }
@@ -2440,6 +2612,8 @@ object QuizRepository {
         val maxIndex = if (practiceMode == PRACTICE_MODE_BATCH) practiceCurrentBatchEndIndex() else questions.lastIndex
         practiceIndex = index.coerceIn(minIndex, maxIndex)
         restorePracticeSelectionForCurrentQuestion()
+        practiceSessionRestored = false
+        persistPracticeSession()
     }
 
     fun preferredPracticeBatchGroupSize(): Int {
@@ -2500,6 +2674,8 @@ object QuizRepository {
         practiceLastResult = null
         practiceBatchSubmitted = false
         restorePracticeSelectionForCurrentQuestion()
+        practiceSessionRestored = false
+        persistPracticeSession()
         return true
     }
 
@@ -4550,7 +4726,7 @@ object QuizRepository {
         persist()
     }
 
-    internal fun resetForTesting() {
+    internal fun resetForTesting(clearPersistedSession: Boolean = true) {
         banks.clear()
         wrongBook.clear()
         slashedQuestions.clear()
@@ -4561,6 +4737,8 @@ object QuizRepository {
         resetRememberedWrongBookState()
         activeBankId = null
         resetPracticeState()
+        if (clearPersistedSession) clearPersistedPracticeSession()
+        suppressPracticeSessionPersistence = false
         initialized = false
         appContext = null
         resetExam()
@@ -4679,6 +4857,7 @@ object QuizRepository {
         practiceSequentialStartIndex = null
         practiceSequentialUsesReciteProgress = false
         practiceSequentialNextIndexAfterComplete = null
+        practiceSessionRestored = false
     }
 
     private fun restorePracticeSelectionForCurrentQuestion() {
@@ -5372,6 +5551,23 @@ object QuizRepository {
         return normalized.takeIf { bankId.isNotBlank() && availableBanks.any { it.id == bankId } } ?: "all"
     }
 
+    private fun normalizeRememberedWrongBookChapterKey(value: String?, availableBanks: List<QuizBank>): String {
+        val normalized = value?.trim().orEmpty()
+        if (normalized == WRONG_BOOK_CHAPTER_ALL_KEY) return WRONG_BOOK_CHAPTER_ALL_KEY
+        if (normalized == WRONG_BOOK_CHAPTER_UNSET_KEY) {
+            return if (availableBanks.any { bank -> bank.questions.any { it.chapter.isBlank() } }) {
+                WRONG_BOOK_CHAPTER_UNSET_KEY
+            } else {
+                WRONG_BOOK_CHAPTER_ALL_KEY
+            }
+        }
+        if (!normalized.startsWith(WRONG_BOOK_CHAPTER_PREFIX)) return WRONG_BOOK_CHAPTER_ALL_KEY
+        val chapter = normalized.removePrefix(WRONG_BOOK_CHAPTER_PREFIX).trim()
+        return normalized.takeIf {
+            chapter.isNotBlank() && availableBanks.any { bank -> bank.questions.any { it.chapter.trim() == chapter } }
+        } ?: WRONG_BOOK_CHAPTER_ALL_KEY
+    }
+
     private fun normalizeRememberedWrongBookFilter(value: String?): String = when (value) {
         "MASTERED" -> "MASTERED"
         "ALL" -> "ALL"
@@ -5404,6 +5600,7 @@ object QuizRepository {
 
     private fun resetRememberedWrongBookState() {
         rememberedWrongBookScopeKey = "all"
+        rememberedWrongBookChapterKey = WRONG_BOOK_CHAPTER_ALL_KEY
         rememberedWrongBookFilter = "NOT_MASTERED"
         rememberedWrongBookSort = "RECENT_WRONG"
         rememberedWrongBookTypeNames = defaultWrongBookTypeNames()
@@ -5417,6 +5614,7 @@ object QuizRepository {
             .edit()
             .putBoolean(KEY_REMEMBER_WRONG_BOOK_STATE, rememberWrongBookStateEnabled)
             .putString(KEY_WRONG_BOOK_REMEMBERED_SCOPE_KEY, rememberedWrongBookScopeKey)
+            .putString(KEY_WRONG_BOOK_REMEMBERED_CHAPTER_KEY, rememberedWrongBookChapterKey)
             .putString(KEY_WRONG_BOOK_REMEMBERED_FILTER, rememberedWrongBookFilter)
             .putString(KEY_WRONG_BOOK_REMEMBERED_SORT, rememberedWrongBookSort)
             .putString(KEY_WRONG_BOOK_REMEMBERED_TYPE_NAMES, rememberedWrongBookTypeNames)
@@ -5626,7 +5824,7 @@ object QuizRepository {
     private fun persist() {
         val context = appContext ?: return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
+        val editor = prefs.edit()
             .putString(KEY_BANKS, banksToJson(banks))
             .putString(KEY_ACTIVE_BANK_ID, activeBankId)
             .putString(KEY_PRACTICE_SCOPE_TYPE, practiceScopeType)
@@ -5658,6 +5856,7 @@ object QuizRepository {
             .putBoolean(KEY_WRONG_BOOK_ADVANCED_REVIEW_SETTINGS_ENABLED, wrongBookAdvancedReviewSettingsEnabled)
             .putBoolean(KEY_REMEMBER_WRONG_BOOK_STATE, rememberWrongBookStateEnabled)
             .putString(KEY_WRONG_BOOK_REMEMBERED_SCOPE_KEY, rememberedWrongBookScopeKey)
+            .putString(KEY_WRONG_BOOK_REMEMBERED_CHAPTER_KEY, rememberedWrongBookChapterKey)
             .putString(KEY_WRONG_BOOK_REMEMBERED_FILTER, rememberedWrongBookFilter)
             .putString(KEY_WRONG_BOOK_REMEMBERED_SORT, rememberedWrongBookSort)
             .putString(KEY_WRONG_BOOK_REMEMBERED_TYPE_NAMES, rememberedWrongBookTypeNames)
@@ -5699,7 +5898,304 @@ object QuizRepository {
             .putInt(KEY_AI_MAX_QUESTIONS, aiMaxQuestions)
             .putInt(KEY_AI_TIMEOUT_SECONDS, aiTimeoutSeconds)
             .putInt(KEY_AI_REFACTOR_MAX_CHARS, aiRefactorMaxChars)
-            .apply()
+        val sessionJson = if (suppressPracticeSessionPersistence || practiceQuestions.isEmpty()) {
+            null
+        } else {
+            runCatching { practiceSessionToJson() }.getOrNull()
+        }
+        if (sessionJson == null) {
+            editor.remove(KEY_PRACTICE_ACTIVE_SESSION)
+        } else {
+            editor.putString(KEY_PRACTICE_ACTIVE_SESSION, sessionJson)
+        }
+        // 练习进行中或刚完成练习时，把练习进度、错题与完成记录一起同步落盘，
+        // 避免进程随后被系统杀死时丢失刚提交的结果或残留旧进度。
+        if (suppressPracticeSessionPersistence || sessionJson != null) {
+            editor.commit()
+        } else {
+            editor.apply()
+        }
+    }
+
+    private fun persistPracticeSession(immediate: Boolean = true) {
+        val context = appContext ?: return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        val sessionJson = if (
+            suppressPracticeSessionPersistence ||
+            practiceQuestions.isEmpty() ||
+            practiceQuestionSessionKeys.size != practiceQuestions.size
+        ) {
+            null
+        } else {
+            runCatching { practiceSessionToJson() }.getOrNull()
+        }
+        if (sessionJson == null) {
+            editor.remove(KEY_PRACTICE_ACTIVE_SESSION)
+        } else {
+            editor.putString(KEY_PRACTICE_ACTIVE_SESSION, sessionJson)
+        }
+        if (immediate) editor.commit() else editor.apply()
+    }
+
+    private fun clearPersistedPracticeSession() {
+        val context = appContext ?: return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_PRACTICE_ACTIVE_SESSION)
+            .commit()
+    }
+
+    private fun practiceSessionToJson(): String? {
+        val questionCount = practiceQuestions.size
+        if (questionCount == 0 || practiceQuestionSessionKeys.size != questionCount) return null
+        val sessionKeys = practiceQuestionSessionKeys
+        if (sessionKeys.any { it.isBlank() } || sessionKeys.distinct().size != sessionKeys.size) return null
+        val keySet = sessionKeys.toSet()
+        val root = JSONObject()
+        root.put("v", PRACTICE_SESSION_VERSION)
+        val items = JSONArray()
+        for (index in 0 until questionCount) {
+            val question = practiceQuestions[index]
+            val sessionKey = sessionKeys[index]
+            val bankId = practiceQuestionBankIds[sessionKey].orEmpty()
+            val item = JSONObject()
+                .put("key", sessionKey)
+                .put("bankId", bankId)
+                .put("questionId", question.id)
+            val bankQuestion = banks
+                .firstOrNull { it.id == bankId }
+                ?.questions
+                ?.firstOrNull { it.id == question.id }
+            if (bankQuestion == null) {
+                item.put("question", questionToJson(question))
+            }
+            items.put(item)
+        }
+        root.put("items", items)
+        root.put("index", practiceIndex)
+        root.put("mode", practiceMode)
+        root.put("sourceLabel", practiceSourceLabel)
+        root.put("scopeType", practiceSessionScopeType)
+        root.put("scopeName", practiceSessionScopeName)
+        root.put("startedAt", practiceStartedAt)
+        root.put("shuffleSeed", practiceOptionShuffleSeed)
+        root.put("batchSubmitted", practiceBatchSubmitted)
+        root.put("batchGroupSize", practiceBatchGroupSize)
+        root.put("batchGroupStartIndex", practiceBatchGroupStartIndex)
+        root.put("selectedAnswer", JSONArray(selectedAnswer))
+
+        val sequential = JSONObject()
+        sequential.put("bankId", practiceSequentialBankId)
+        sequential.put("startIndex", practiceSequentialStartIndex)
+        sequential.put("usesReciteProgress", practiceSequentialUsesReciteProgress)
+        sequential.put("nextIndex", practiceSequentialNextIndexAfterComplete)
+        root.put("sequential", sequential)
+
+        val sessionResults = JSONObject()
+        practiceSessionResults.forEach { (key, correct) ->
+            if (key in keySet) sessionResults.put(key, correct)
+        }
+        root.put("sessionResults", sessionResults)
+
+        val answerResults = JSONObject()
+        sessionKeys.forEach { key ->
+            practiceAnswerResults[key]?.let { result ->
+                answerResults.put(key, studyQuestionResultToJson(result))
+            }
+        }
+        root.put("answerResults", answerResults)
+
+        val drafts = JSONObject()
+        practiceDraftAnswers.forEach { (key, answers) ->
+            if (key in keySet) drafts.put(key, JSONArray(answers))
+        }
+        root.put("drafts", drafts)
+
+        val bankIds = JSONObject()
+        sessionKeys.forEach { key ->
+            practiceQuestionBankIds[key]?.takeIf { it.isNotBlank() }?.let { bankIds.put(key, it) }
+        }
+        root.put("bankIds", bankIds)
+        return root.toString()
+    }
+
+    private fun restorePersistedPracticeSession() {
+        val context = appContext ?: return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_PRACTICE_ACTIVE_SESSION, null) ?: return
+        val root = runCatching { JSONObject(raw) }.getOrNull()
+        if (root == null || root.optInt("v", 0) != PRACTICE_SESSION_VERSION) {
+            clearPersistedPracticeSession()
+            return
+        }
+        runCatching {
+            restorePersistedPracticeSessionFromJson(root)
+        }.onFailure {
+            resetPracticeState()
+            clearPersistedPracticeSession()
+        }
+    }
+
+    private fun restorePersistedPracticeSessionFromJson(root: JSONObject) {
+        val itemsArray = root.optJSONArray("items")
+        if (itemsArray == null || itemsArray.length() == 0) {
+            clearPersistedPracticeSession()
+            return
+        }
+        val restoredKeys = mutableListOf<String>()
+        val restoredQuestions = mutableListOf<Question>()
+        val restoredBankIds = mutableListOf<String>()
+        val seenKeys = mutableSetOf<String>()
+        for (index in 0 until itemsArray.length()) {
+            val item = itemsArray.optJSONObject(index) ?: continue
+            val sessionKey = item.optString("key").trim()
+            if (sessionKey.isBlank() || !seenKeys.add(sessionKey)) continue
+            val bankId = item.optString("bankId").trim()
+            val questionId = item.optString("questionId").trim()
+            var question = banks
+                .firstOrNull { it.id == bankId }
+                ?.questions
+                ?.firstOrNull { it.id == questionId }
+            if (question == null) {
+                question = runCatching {
+                    item.optJSONObject("question")?.let(::parseQuestion)
+                }.getOrNull()
+            }
+            if (question == null) continue
+            restoredKeys += sessionKey
+            restoredQuestions += question
+            restoredBankIds += bankId
+        }
+        if (restoredQuestions.isEmpty()) {
+            clearPersistedPracticeSession()
+            return
+        }
+
+        val questionCount = restoredQuestions.size
+        val validKeys = restoredKeys.toSet()
+        val mode = normalizePracticeMode(root.optString("mode", PRACTICE_MODE_INSTANT))
+        practiceQuestions = restoredQuestions
+        practiceQuestionSessionKeys = restoredKeys
+        practiceQuestionBankIds.clear()
+        restoredKeys.forEachIndexed { index, key ->
+            val bankId = restoredBankIds[index]
+            if (bankId.isNotBlank()) practiceQuestionBankIds[key] = bankId
+        }
+        practiceMode = mode
+        practiceSourceLabel = root.optString("sourceLabel", "当前题库").ifBlank { "当前题库" }
+        practiceSessionScopeType = root.optString("scopeType").takeIf { it.isNotBlank() }
+            ?.let(::normalizePracticeScopeType)
+        practiceSessionScopeName = root.optString("scopeName").takeIf { it.isNotBlank() }
+        val now = System.currentTimeMillis()
+        practiceStartedAt = root.optLong("startedAt", 0L).takeIf { it > 0L } ?: now
+        practiceOptionShuffleSeed = root.optLong("shuffleSeed", 0L).takeIf { it != 0L } ?: now
+        practiceSessionResults.clear()
+        practiceAnswerResults.clear()
+        practiceDraftAnswers.clear()
+        practiceLastResult = null
+
+        val rawBatchGroupSize = root.optInt("batchGroupSize", 10).coerceAtLeast(1)
+        val batchGroupSize = if (mode == PRACTICE_MODE_BATCH) {
+            rawBatchGroupSize.coerceIn(1, questionCount)
+        } else {
+            rawBatchGroupSize
+        }
+        val rawBatchStart = root.optInt("batchGroupStartIndex", 0).coerceIn(0, questionCount - 1)
+        val batchGroupStart = if (mode == PRACTICE_MODE_BATCH) {
+            (rawBatchStart / batchGroupSize) * batchGroupSize
+        } else {
+            0
+        }
+        practiceBatchGroupSize = batchGroupSize
+        practiceBatchGroupStartIndex = batchGroupStart
+        practiceBatchSubmitted = mode == PRACTICE_MODE_BATCH && root.optBoolean("batchSubmitted", false)
+        val rawIndex = root.optInt("index", 0)
+        practiceIndex = if (mode == PRACTICE_MODE_BATCH) {
+            val batchEnd = (batchGroupStart + batchGroupSize - 1).coerceAtMost(questionCount - 1)
+            rawIndex.coerceIn(batchGroupStart, batchEnd)
+        } else {
+            rawIndex.coerceIn(0, questionCount - 1)
+        }
+        selectedAnswer = parseOrderedStringArray(root.optJSONArray("selectedAnswer"))
+
+        root.optJSONObject("sessionResults")?.let { results ->
+            val keys = results.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key in validKeys) practiceSessionResults[key] = results.optBoolean(key)
+            }
+        }
+        root.optJSONObject("answerResults")?.let { results ->
+            val keys = results.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key !in validKeys) continue
+                val resultItem = results.optJSONObject(key) ?: continue
+                val parsed = parseStudyQuestionResults(JSONArray().put(resultItem)).firstOrNull() ?: continue
+                val restoredIndex = restoredKeys.indexOf(key)
+                if (restoredIndex < 0) continue
+                val restoredQuestion = restoredQuestions[restoredIndex]
+                val restoredBankId = restoredBankIds[restoredIndex].takeIf { it.isNotBlank() }
+                val answerResult = parsed.copy(
+                    question = restoredQuestion,
+                    sourceBankId = parsed.sourceBankId?.takeIf { it.isNotBlank() } ?: restoredBankId,
+                    sourceBankName = parsed.sourceBankName
+                )
+                practiceAnswerResults[key] = answerResult
+                if (key !in practiceSessionResults) {
+                    practiceSessionResults[key] = answerResult.correct
+                }
+            }
+        }
+        root.optJSONObject("drafts")?.let { drafts ->
+            val keys = drafts.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key !in validKeys) continue
+                val answers = parseOrderedStringArray(drafts.optJSONArray(key))
+                if (answers.any { it.isNotBlank() }) practiceDraftAnswers[key] = answers
+            }
+        }
+        root.optJSONObject("bankIds")?.let { savedBankIds ->
+            val keys = savedBankIds.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key !in validKeys) continue
+                val bankId = savedBankIds.optString(key).trim()
+                if (bankId.isNotBlank()) practiceQuestionBankIds[key] = bankId
+            }
+        }
+
+        val sequential = root.optJSONObject("sequential")
+        val sequentialBankId = sequential?.optString("bankId")?.takeIf { it.isNotBlank() }
+        val sequentialStartIndex = if (
+            sequential != null && sequential.has("startIndex") && !sequential.isNull("startIndex")
+        ) {
+            sequential.optInt("startIndex", -1).takeIf { it >= 0 }
+        } else {
+            null
+        }
+        if (sequentialBankId != null && sequentialStartIndex != null) {
+            practiceSequentialBankId = sequentialBankId
+            practiceSequentialStartIndex = sequentialStartIndex
+            practiceSequentialUsesReciteProgress = sequential.optBoolean("usesReciteProgress", false)
+            practiceSequentialNextIndexAfterComplete = if (
+                sequential.has("nextIndex") && !sequential.isNull("nextIndex")
+            ) {
+                sequential.optInt("nextIndex", 0).takeIf { it >= 0 }
+            } else {
+                null
+            }
+        } else {
+            practiceSequentialBankId = null
+            practiceSequentialStartIndex = null
+            practiceSequentialUsesReciteProgress = false
+            practiceSequentialNextIndexAfterComplete = null
+        }
+
+        practiceSessionRestored = true
+        persistPracticeSession()
     }
 
     private fun banksToJson(banks: List<QuizBank>, assetMapping: MutableMap<String, BackupAsset>? = null): String {
@@ -5802,22 +6298,26 @@ object QuizRepository {
     private fun studyQuestionResultsToJson(results: List<StudyQuestionResult>, assetMapping: MutableMap<String, BackupAsset>? = null): JSONArray {
         val array = JSONArray()
         results.forEach { result ->
-            val item = JSONObject()
-            item.put("question", questionToJson(result.question, assetMapping))
-            item.put("userAnswer", JSONArray(result.userAnswer))
-            if (result.userBlankAnswers.isNotEmpty() || MultiBlankSupport.hasStructuredAnswers(result.question)) {
-                item.put("userBlankAnswers", JSONArray(result.userBlankAnswers))
-            }
-            item.put("correct", result.correct)
-            item.put("answerText", result.answerText)
-            item.put("earnedScore", result.earnedScore)
-            item.put("maxScore", result.maxScore)
-            item.put("autoScored", result.autoScored)
-            item.put("sourceBankId", result.sourceBankId)
-            item.put("sourceBankName", result.sourceBankName)
-            array.put(item)
+            array.put(studyQuestionResultToJson(result, assetMapping))
         }
         return array
+    }
+
+    private fun studyQuestionResultToJson(result: StudyQuestionResult, assetMapping: MutableMap<String, BackupAsset>? = null): JSONObject {
+        val item = JSONObject()
+        item.put("question", questionToJson(result.question, assetMapping))
+        item.put("userAnswer", JSONArray(result.userAnswer))
+        if (result.userBlankAnswers.isNotEmpty() || MultiBlankSupport.hasStructuredAnswers(result.question)) {
+            item.put("userBlankAnswers", JSONArray(result.userBlankAnswers))
+        }
+        item.put("correct", result.correct)
+        item.put("answerText", result.answerText)
+        item.put("earnedScore", result.earnedScore)
+        item.put("maxScore", result.maxScore)
+        item.put("autoScored", result.autoScored)
+        item.put("sourceBankId", result.sourceBankId)
+        item.put("sourceBankName", result.sourceBankName)
+        return item
     }
 
     private fun parseBanksJson(text: String?): List<QuizBank> {

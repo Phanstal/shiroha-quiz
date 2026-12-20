@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -111,8 +112,15 @@ fun WrongBookScreen(
     } else {
         WRONG_BOOK_PAGE_SCOPE_ALL
     }
+    val initialChapterKey = if (rememberWrongBookState) {
+        QuizRepository.rememberedWrongBookChapterKey
+    } else {
+        QuizRepository.WRONG_BOOK_CHAPTER_ALL_KEY
+    }
     var selectedScopeKey by rememberSaveable { mutableStateOf(initialScopeKey) }
+    var selectedChapterKey by rememberSaveable { mutableStateOf(initialChapterKey) }
     var showScopeDialog by remember { mutableStateOf(false) }
+    var showChapterDialog by remember { mutableStateOf(false) }
     var filter by remember {
         mutableStateOf(
             if (rememberWrongBookState) {
@@ -157,10 +165,15 @@ fun WrongBookScreen(
     var showCustomReviewCountDialog by remember { mutableStateOf(false) }
     var showClearWrongBookConfirm by remember { mutableStateOf(false) }
 
-    val rememberCurrentWrongBookState = {
+    val rememberCurrentWrongBookState = { chapterKey: String ->
         QuizRepository.rememberWrongBookState(
             context = context,
             scopeKey = selectedScopeKey,
+            chapterKey = if (rememberWrongBookState) {
+                chapterKey
+            } else {
+                QuizRepository.WRONG_BOOK_CHAPTER_ALL_KEY
+            },
             filter = filter.name,
             sort = sort.name,
             types = selectedTypes,
@@ -178,11 +191,56 @@ fun WrongBookScreen(
     } else {
         WRONG_BOOK_PAGE_SCOPE_ALL
     }
-    val wrongBook = selectedBank?.let { bank ->
-        allWrongBook.filter { it.bankId == bank.id }
-    } ?: allWrongBook
+    val scopeWrongBook = allWrongBook.forScope(effectiveScopeKey, banks)
     val scopeLabel = selectedBank?.name ?: "全部题库"
     val isSingleBankScope = selectedBank != null
+
+    val chapterOptions = remember(scopeWrongBook) {
+        buildWrongBookChapterOptions(scopeWrongBook)
+    }
+    val chapterKeySet = remember(chapterOptions) {
+        chapterOptions.map { it.key }.toSet() + QuizRepository.WRONG_BOOK_CHAPTER_ALL_KEY
+    }
+    val effectiveChapterKey = if (selectedChapterKey in chapterKeySet) {
+        selectedChapterKey
+    } else {
+        QuizRepository.WRONG_BOOK_CHAPTER_ALL_KEY
+    }
+    val wrongBook = remember(scopeWrongBook, effectiveChapterKey) {
+        if (effectiveChapterKey == QuizRepository.WRONG_BOOK_CHAPTER_ALL_KEY) {
+            scopeWrongBook
+        } else {
+            scopeWrongBook.filter { entry ->
+                QuizRepository.wrongBookChapterKey(entry.question.chapter) == effectiveChapterKey
+            }
+        }
+    }
+    val chapterLabel = when (effectiveChapterKey) {
+        QuizRepository.WRONG_BOOK_CHAPTER_ALL_KEY -> "全部章节"
+        else -> chapterOptions.firstOrNull { it.key == effectiveChapterKey }?.label ?: "未标注章节"
+    }
+    val scopeSubtitle = selectedBank?.let { bank ->
+        val groupName = bank.groupName.ifBlank { DEFAULT_BANK_GROUP_NAME }
+        "$groupName · 错题 ${scopeWrongBook.size} 条"
+    } ?: if (effectiveChapterKey == QuizRepository.WRONG_BOOK_CHAPTER_ALL_KEY) {
+        "当前显示全部题库的 ${allWrongBook.size} 道错题"
+    } else {
+        "全部题库共 ${allWrongBook.size} 道错题"
+    }
+    val chapterSubtitle = if (effectiveChapterKey == QuizRepository.WRONG_BOOK_CHAPTER_ALL_KEY) {
+        "当前显示全部章节的 ${wrongBook.size} 条错题"
+    } else {
+        "当前显示 ${wrongBook.size} 条错题"
+    }
+
+    LaunchedEffect(effectiveChapterKey) {
+        if (selectedChapterKey != effectiveChapterKey) {
+            selectedChapterKey = effectiveChapterKey
+            if (rememberWrongBookState) {
+                rememberCurrentWrongBookState(effectiveChapterKey)
+            }
+        }
+    }
 
     val advancedReviewSettingsEnabled = QuizRepository.wrongBookAdvancedReviewSettingsEnabled
     val masteryFilteredEntries = remember(wrongBook, filter) {
@@ -231,13 +289,19 @@ fun WrongBookScreen(
     val smartReviewNotMastered = smartReviewEntries.count { it.status != WrongStatus.MASTERED.label }
     val smartReviewMastered = smartReviewEntries.count { it.status == WrongStatus.MASTERED.label }
 
+    val clearChapterScopeNote = if (effectiveChapterKey == QuizRepository.WRONG_BOOK_CHAPTER_ALL_KEY) {
+        ""
+    } else {
+        "（不只是当前所选章节）"
+    }
+
     if (showClearWrongBookConfirm) {
         FufuDangerConfirmDialog(
             title = if (isSingleBankScope) "确认清空“${selectedBank?.name.orEmpty()}”错题？" else "确认清空全部错题？",
             message = if (isSingleBankScope) {
-                "这会移除该题库的错题记录，包括错题次数、掌握状态和复习统计。其他题库错题不会受影响。"
+                "这会移除该题库所有章节的错题记录${clearChapterScopeNote}，包括错题次数、掌握状态和复习统计。其他题库错题不会受影响。"
             } else {
-                "这会移除全部题库的错题记录，包括错题次数、掌握状态和复习统计。操作不可撤销。"
+                "这会移除全部题库中所有章节的错题记录${clearChapterScopeNote}，包括错题次数、掌握状态和复习统计。操作不可撤销。"
             },
             confirmText = if (isSingleBankScope) "清空当前范围" else "清空全部",
             onDismiss = { showClearWrongBookConfirm = false },
@@ -245,7 +309,7 @@ fun WrongBookScreen(
                 if (selectedBank == null) {
                     QuizRepository.clearWrongBook()
                 } else {
-                    wrongBook.toList().forEach(QuizRepository::removeWrongQuestion)
+                    scopeWrongBook.toList().forEach(QuizRepository::removeWrongQuestion)
                 }
                 showClearWrongBookConfirm = false
             }
@@ -261,7 +325,7 @@ fun WrongBookScreen(
             onConfirm = { count ->
                 customReviewCount = count
                 reviewCountMode = WrongBookReviewCountMode.CUSTOM
-                rememberCurrentWrongBookState()
+                rememberCurrentWrongBookState(effectiveChapterKey)
                 showCustomReviewCountDialog = false
             }
         )
@@ -273,12 +337,38 @@ fun WrongBookScreen(
             wrongBook = allWrongBook,
             selectedScopeKey = effectiveScopeKey,
             onSelect = { key ->
+                val nextScopeWrongBook = allWrongBook.forScope(key, banks)
+                val nextChapterKey = if (
+                    effectiveChapterKey == QuizRepository.WRONG_BOOK_CHAPTER_ALL_KEY ||
+                    nextScopeWrongBook.any {
+                        QuizRepository.wrongBookChapterKey(it.question.chapter) == effectiveChapterKey
+                    }
+                ) {
+                    effectiveChapterKey
+                } else {
+                    QuizRepository.WRONG_BOOK_CHAPTER_ALL_KEY
+                }
                 selectedScopeKey = key
+                selectedChapterKey = nextChapterKey
                 selectedTypes = QuestionType.entries.toSet()
-                rememberCurrentWrongBookState()
+                rememberCurrentWrongBookState(nextChapterKey)
                 showScopeDialog = false
             },
             onDismiss = { showScopeDialog = false }
+        )
+    }
+
+    if (showChapterDialog) {
+        WrongBookChapterDialog(
+            totalCount = scopeWrongBook.size,
+            options = chapterOptions,
+            selectedChapterKey = effectiveChapterKey,
+            onSelect = { key ->
+                selectedChapterKey = key
+                rememberCurrentWrongBookState(key)
+                showChapterDialog = false
+            },
+            onDismiss = { showChapterDialog = false }
         )
     }
 
@@ -350,7 +440,7 @@ fun WrongBookScreen(
                     icon = Icons.Rounded.DeleteOutline,
                     text = "清空",
                     primary = false,
-                    enabled = wrongBook.isNotEmpty(),
+                    enabled = scopeWrongBook.isNotEmpty(),
                     modifier = Modifier.height(42.dp),
                     onClick = { showClearWrongBookConfirm = true }
                 )
@@ -385,10 +475,7 @@ fun WrongBookScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = selectedBank?.let { bank ->
-                                val groupName = bank.groupName.ifBlank { DEFAULT_BANK_GROUP_NAME }
-                                "$groupName · 错题 ${wrongBook.size} 条"
-                            } ?: "当前显示全部题库的 ${allWrongBook.size} 道错题",
+                            text = scopeSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -401,6 +488,53 @@ fun WrongBookScreen(
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(22.dp)
                     )
+                }
+            }
+
+            if (chapterOptions.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "章节范围",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = FufuColors.TextSecondary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fufuNoRippleClickable { showChapterDialog = true },
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(FufuRadius.Md),
+                    color = FufuColors.CardWhite86,
+                    border = BorderStroke(1.dp, FufuColors.LineStrong)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = chapterLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = chapterSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ExpandMore,
+                            contentDescription = "选择章节范围",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
 
@@ -451,7 +585,7 @@ fun WrongBookScreen(
                             fillWidthContent = true,
                             onClick = {
                                 filter = item
-                                rememberCurrentWrongBookState()
+                                rememberCurrentWrongBookState(effectiveChapterKey)
                             }
                         )
                     }
@@ -481,7 +615,7 @@ fun WrongBookScreen(
                                 modifier = Modifier.height(42.dp),
                                 onClick = {
                                     selectedTypes = QuestionType.entries.toSet()
-                                    rememberCurrentWrongBookState()
+                                    rememberCurrentWrongBookState(effectiveChapterKey)
                                 }
                             )
                             availableTypes.forEach { type ->
@@ -497,7 +631,7 @@ fun WrongBookScreen(
                                         } else {
                                             selectedTypes + type
                                         }
-                                        rememberCurrentWrongBookState()
+                                        rememberCurrentWrongBookState(effectiveChapterKey)
                                     }
                                 )
                             }
@@ -544,7 +678,7 @@ fun WrongBookScreen(
                                         showCustomReviewCountDialog = true
                                     } else {
                                         reviewCountMode = item
-                                        rememberCurrentWrongBookState()
+                                        rememberCurrentWrongBookState(effectiveChapterKey)
                                     }
                                 }
                             )
@@ -576,7 +710,7 @@ fun WrongBookScreen(
                             textMaxLines = 2,
                             onClick = {
                                 sort = item
-                                rememberCurrentWrongBookState()
+                                rememberCurrentWrongBookState(effectiveChapterKey)
                             }
                         )
                     }
@@ -756,6 +890,52 @@ private fun WrongBookScopeOption(
             }
         }
     }
+}
+
+private data class WrongBookChapterOption(
+    val key: String,
+    val label: String,
+    val wrongCount: Int
+)
+
+@Composable
+private fun WrongBookChapterDialog(
+    totalCount: Int,
+    options: List<WrongBookChapterOption>,
+    selectedChapterKey: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择章节范围") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                WrongBookScopeOption(
+                    title = "全部章节",
+                    desc = "共 $totalCount 道错题",
+                    selected = selectedChapterKey == QuizRepository.WRONG_BOOK_CHAPTER_ALL_KEY,
+                    onClick = { onSelect(QuizRepository.WRONG_BOOK_CHAPTER_ALL_KEY) }
+                )
+                options.forEach { option ->
+                    WrongBookScopeOption(
+                        title = option.label,
+                        desc = "错题 ${option.wrongCount} 题",
+                        selected = selectedChapterKey == option.key,
+                        onClick = { onSelect(option.key) }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
 }
 
 @Composable
@@ -956,6 +1136,51 @@ private fun isSuspiciousWrongQuestionNumber(number: String): Boolean {
     val numericParts = Regex("""\d+""").findAll(compact).count()
     val dashCount = compact.count { it == '-' || it == '－' || it == '—' || it == '–' }
     return numericParts >= 4 && dashCount >= 3
+}
+
+private fun List<WrongQuestionEntry>.forScope(
+    scopeKey: String,
+    banks: List<QuizBank>
+): List<WrongQuestionEntry> {
+    val bankId = scopeKey
+        .takeIf { it.startsWith(WRONG_BOOK_PAGE_SCOPE_BANK_PREFIX) }
+        ?.removePrefix(WRONG_BOOK_PAGE_SCOPE_BANK_PREFIX)
+    val bank = bankId?.let { id -> banks.firstOrNull { it.id == id } }
+    return bank?.let { target -> filter { it.bankId == target.id } } ?: this
+}
+
+private fun buildWrongBookChapterOptions(
+    entries: List<WrongQuestionEntry>
+): List<WrongBookChapterOption> {
+    val countByKey = entries.groupingBy {
+        QuizRepository.wrongBookChapterKey(it.question.chapter)
+    }.eachCount()
+    val labeledOptions = entries
+        .map { it.question.chapter.trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .sorted()
+        .map { chapter ->
+            val key = QuizRepository.wrongBookChapterKey(chapter)
+            WrongBookChapterOption(
+                key = key,
+                label = chapter,
+                wrongCount = countByKey[key] ?: 0
+            )
+        }
+    val unsetCount = countByKey[QuizRepository.WRONG_BOOK_CHAPTER_UNSET_KEY] ?: 0
+    val unsetOptions = if (unsetCount > 0) {
+        listOf(
+            WrongBookChapterOption(
+                key = QuizRepository.WRONG_BOOK_CHAPTER_UNSET_KEY,
+                label = "未标注章节",
+                wrongCount = unsetCount
+            )
+        )
+    } else {
+        emptyList()
+    }
+    return labeledOptions + unsetOptions
 }
 
 private fun List<WrongQuestionEntry>.filterBy(filter: WrongBookFilter): List<WrongQuestionEntry> {

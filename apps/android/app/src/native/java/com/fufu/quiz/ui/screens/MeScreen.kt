@@ -1317,7 +1317,7 @@ private fun AiSettingsPanel(context: Context) {
         Spacer(Modifier.height(10.dp))
         PreferenceSwitchRow(
             title = "启用题目页 AI 分析",
-            desc = "答题结果显示后或背题模式中，可补解析、连续追问，并由用户确认后保存解析。",
+            desc = "默认开启。答题结果显示后或背题模式中，可一键生成参考答案与解析草稿，支持编辑、连续追问，并可一键替换本题解析和参考答案或取消。",
             checked = QuizRepository.aiSingleQuestionAnalysisEnabled,
             onCheckedChange = { enabled -> QuizRepository.setAiSingleQuestionAnalysisEnabled(context, enabled) }
         )

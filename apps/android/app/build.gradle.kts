@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val appVersionCode = 4
+val appVersionName = "1.2.0"
+
 android {
     namespace = "com.fufu.quiz"
     compileSdk = 34
@@ -11,8 +14,8 @@ android {
         applicationId = "com.fufu.quiz"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = appVersionCode
+        versionName = appVersionName
         testInstrumentationRunner = "com.fufu.quiz.state.QuizRepositoryCloudRestoreSafetyInstrumentation"
         buildConfigField("boolean", "MATH_RENDERING_ENABLED", "true")
         buildConfigField("boolean", "LATEX_COMPARISON_ENABLED", "false")
@@ -85,10 +88,10 @@ android {
 }
 
 val exportFufuApk by tasks.registering(Copy::class) {
-    val versionName = "1.1.1"
+    val apkVersionName = appVersionName
     from(layout.buildDirectory.file("outputs/apk/native/release/app-native-release.apk"))
     into(layout.buildDirectory.dir("outputs/fufuquiz"))
-    rename { "FUFUQuiz-v$versionName.apk" }
+    rename { "FUFUQuiz-v$apkVersionName.apk" }
 }
 
 afterEvaluate {
